@@ -826,3 +826,48 @@ testcase_good!(
     hex!("bdf32b05ccc42eb15d58fd19b1f856b113da1e9a5874fdcc544308565aa8141c"),
     "$argon2id$v=19$m=65536,t=2,p=1$ZGlmZnNhbHQ$vfMrBczELrFdWP0ZsfhWsRPaHppYdP3MVEMIVlqoFBw"
 );
+
+#[test]
+fn associated_data_over_32_bytes_matches_openssl() {
+    let params = Params::new(32, 1, 1, Some(32)).unwrap();
+    let ctx = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    for (len, expected) in [
+        (33, hex!("0406a6c97aa1a139edd5fc0f6629758294ff915e397de0a4f01d969c4e051029")),
+        (100, hex!("33f84cee74d5c03d66ebeff00a305b2f25b5474e80b9a407b40d04bde1f330b0")),
+    ] {
+        let mut out = [0u8; 32];
+        ctx.hash_password_into_with_data(b"p", b"12345678", &vec![3u8; len], &mut out).unwrap();
+        assert_eq!(out, expected);
+    }
+}
+
+#[test]
+fn external_data_matches_params_and_preserves_no_alloc_path() {
+    let short = [4u8; 12];
+    let with_data = ParamsBuilder::new().m_cost(32).t_cost(1).p_cost(1)
+        .data(AssociatedData::new(&short).unwrap()).output_len(32).build().unwrap();
+    let plain = Params::new(32, 1, 1, Some(32)).unwrap();
+    let original = Argon2::new(Algorithm::Argon2id, Version::V0x13, with_data);
+    let external = Argon2::new(Algorithm::Argon2id, Version::V0x13, plain);
+    let mut expected = [0; 32];
+    original.hash_password_into(b"p", b"12345678", &mut expected).unwrap();
+    let mut actual = [0; 32];
+    let mut blocks = [argon2::Block::default(); 32];
+    external.hash_password_into_with_memory_and_data(b"p", b"12345678", &short, &mut actual, &mut blocks).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn long_data_and_secret_match_openssl_for_all_variants() {
+    for (algorithm, expected) in [
+        (Algorithm::Argon2d, hex!("aad0554a80a832211b56159760aa5839afc87bb7743c378e8de0daf34413386f")),
+        (Algorithm::Argon2i, hex!("a1f7a28456b095ca9741d7ffc5cd3c74c9d33ae81eb711b4b93f0158ea7b80ab")),
+        (Algorithm::Argon2id, hex!("a55805217a69b66628bf3857020413d7dfc44161967683c3a3bc36c09da4b122")),
+    ] {
+        let params = Params::new(32, 1, 1, Some(32)).unwrap();
+        let ctx = Argon2::new_with_secret(&[4; 8], algorithm, Version::V0x13, params).unwrap();
+        let mut out = [0; 32];
+        ctx.hash_password_into_with_data(b"p", b"12345678", &[3; 33], &mut out).unwrap();
+        assert_eq!(out, expected);
+    }
+}
